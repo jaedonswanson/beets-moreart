@@ -106,6 +106,20 @@ def test_relative_album_path_uses_library_directory_without_filepath(tmp_path):
     assert MoreArtPlugin._album_directory(album) == str(album_dir)
 
 
+def test_relative_album_path_is_resolved_before_syspath(tmp_path, monkeypatch):
+    album_dir = tmp_path / "Artist" / "Album"
+    album_dir.mkdir(parents=True)
+    album = SimpleNamespace(
+        path=os.fsencode("Artist/Album"),
+        _db=SimpleNamespace(directory=str(tmp_path)),
+    )
+    syspath = Mock(side_effect=lambda path: path)
+    monkeypatch.setattr("beetsplug.moreart.plugin.syspath", syspath)
+
+    assert MoreArtPlugin._album_directory(album) == str(album_dir)
+    syspath.assert_called_once_with(str(album_dir))
+
+
 def test_missing_album_directory_is_skipped_before_fetching(tmp_path):
     plugin = MoreArtPlugin()
     plugin._log = Mock()
@@ -204,6 +218,33 @@ def test_art_exists_detects_numbered_disc_art(tmp_path):
     assert not plugin._art_exists(str(tmp_path), "back")
 
 
+def test_process_album_writes_detectable_numbered_disc_art(tmp_path):
+    plugin = MoreArtPlugin()
+    plugin._magick_bin = None
+    plugin._fix_discart_background = Mock()
+    plugin.config["sources"].set(["musicbrainz"])
+    plugin.config["types"].set(["discart"])
+    plugin.config["cache_results"].set(False)
+    plugin.config["resize"]["enabled"].set(False)
+    plugin._fetch_from_source = Mock(
+        return_value=[b"\xff\xd8\xfffirst", b"\xff\xd8\xffsecond"]
+    )
+    album = Mock(
+        path=str(tmp_path),
+        mb_albumid="test-mbid",
+        albumartist="Artist",
+        album="Album",
+    )
+
+    assert plugin._process_album(album) == 2
+    assert (tmp_path / "discart1.jpg").is_file()
+    assert (tmp_path / "discart2.jpg").is_file()
+
+    plugin._process_album(album)
+
+    plugin._fetch_from_source.assert_called_once_with("musicbrainz", album, "discart")
+
+
 def test_theaudiodb_search_uses_encoded_request_parameters():
     plugin = MoreArtPlugin()
     plugin.config["theaudiodb_key"].set("test-key")
@@ -239,6 +280,8 @@ def test_missing_art_is_cached_on_album_and_force_retries(tmp_path):
     plugin = MoreArtPlugin()
     plugin.config["sources"].set(["musicbrainz"])
     plugin.config["types"].set(["back"])
+    plugin.config["cache_results"].set(True)
+    plugin.config["recheck_days"].set(30)
     plugin._fetch_from_source = Mock(return_value=None)
 
     def network_error(*_args):
